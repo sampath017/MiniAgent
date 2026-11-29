@@ -1,0 +1,25 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Artifacts, datasets & checkpoints
+data/
+checkpoints/
+outputs/
+logs/
+mlruns/
+*.safetensors
+*.gguf
+*.bin
