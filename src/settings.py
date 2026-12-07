@@ -48,7 +48,7 @@ DEFAULT_SLICE_C_CHAT_TARGET = 500
 DEFAULT_RECOVERY_TARGET_RATIO = 0.35
 
 MAX_TURNS = 14
-MAX_TURN_TOKENS = 768
+MAX_TURN_TOKENS = 2048
 MAX_SEQ_LENGTH = 16384
 SANDBOX_TIMEOUT_SEC = 10.0
 MAX_OUTPUT_CHARS = 600
@@ -66,8 +66,11 @@ class SFTPreset:
     model_id: str = BASE_MODEL_ID
     max_length: int = MAX_SEQ_LENGTH
     per_device_batch_size: int = 1
-    gradient_accumulation_steps: int = 32
-    learning_rate: float = 2e-5
+    gradient_accumulation_steps: int = 8
+    learning_rate: float = 4e-5
+    embedding_learning_rate: float | None = 1.5e-4
+    special_token_loss_weight: float = 8.0
+    init_special_tokens: bool = True
     warmup_ratio: float = 0.05
     num_train_epochs: float = 2.0
     max_steps: int = -1
@@ -105,13 +108,13 @@ Preset = SFTPreset | RLPreset
 PRESETS: dict[str, Preset] = {
     "sft_pilot": SFTPreset(
         name="sft_pilot",
-        gradient_accumulation_steps=8,
+        gradient_accumulation_steps=4,
         num_train_epochs=1.0,
         max_steps=50,
     ),
     "sft_full": SFTPreset(
         name="sft_full",
-        gradient_accumulation_steps=32,
+        gradient_accumulation_steps=8,
         num_train_epochs=2.0,
         max_steps=-1,
     ),
@@ -154,12 +157,14 @@ def load_env(env_path: Path | None = None) -> dict[str, str]:
         load_dotenv(dotenv_path=target, override=False)
     keys = (
         "AZURE_STORAGE_CONNECTION_STRING",
+        "AZURE_STORAGE_SAS_URL",
         "DATABRICKS_HOST",
         "DATABRICKS_TOKEN",
         "RCLONE_CONFIG_BASE64",
         "OPENROUTER_API_KEY",
         "PRIME_INTELLECT_API_KEY",
         "HF_TOKEN",
+        "HF_REPO_ID",
         "HF_REPO_PREFIX",
     )
     return {k: os.environ.get(k, "") for k in keys}

@@ -195,6 +195,10 @@ def _cmd_sft(args: argparse.Namespace) -> None:
         model_id=args.model_id,
         limit=args.limit,
         max_steps_override=args.max_steps,
+        eval_steps=args.eval_steps,
+        per_device_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        probe_step=args.probe_step,
         push_cloud=args.push_cloud,
     )
     print(json.dumps(summary, indent=2))
@@ -217,6 +221,9 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         tag=args.tag,
         manifest_path=Path(args.manifest) if args.manifest else None,
         splits_dir=Path(args.splits_dir),
+        push_cloud=args.push_cloud,
+        phase=args.phase,
+        hf_tag=args.hf_tag,
     )
     print(json.dumps(summary, indent=2))
 
@@ -286,6 +293,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sft.add_argument("--model-id", default=None)
     p_sft.add_argument("--limit", type=int, default=None)
     p_sft.add_argument("--max-steps", type=int, default=None)
+    p_sft.add_argument("--eval-steps", type=int, default=None)
+    p_sft.add_argument("--batch-size", type=int, default=None)
+    p_sft.add_argument("--grad-accum", type=int, default=None)
+    p_sft.add_argument("--probe-step", type=int, default=None)
     p_sft.add_argument("--push-cloud", action="store_true")
     p_sft.set_defaults(func=_cmd_sft)
 
@@ -303,6 +314,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--backend", choices=("auto", "vllm", "transformers"), default="auto")
     p_eval.add_argument("--tag", default="phase2")
     p_eval.add_argument("--manifest", default=None)
+    p_eval.add_argument("--push-cloud", action="store_true")
+    p_eval.add_argument("--phase", default="phase-2-sft")
+    p_eval.add_argument("--hf-tag", default="v0.2-sft")
     p_eval.set_defaults(func=_cmd_eval)
 
     return parser

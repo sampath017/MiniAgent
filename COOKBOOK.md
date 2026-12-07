@@ -169,15 +169,15 @@ bash scripts/prepare_data.sh --stage drive_push     # Syncs data/splits, data/sf
 * **Base Model:** `Qwen/Qwen3-1.7B-Base` (`28L`, GQA `16/8`, `vocab_size = 151,936`, native `32,768` context)
 * **Tokenizer Config:** `eos_token = "<|im_end|>"`, `pad_token = "<|endoftext|>"`, Jinja chat template with `{% generation %}...<|im_end|>{% endgeneration %}` wrapping every `assistant` turn + `<|im_end|>`
 * **Method:** Full **BF16 SFT** (`optim="adamw_8bit"`, `gradient_checkpointing=True`, `use_liger_kernel=True`, `packing=True`, `assistant_only_loss=True`)
-* **Schedule:** `max_length = 16384`, effective `batch_size = 32` (`bs=1, grad_accum=32`), `lr = 2e-5` cosine decay with `5%` warmup, `num_train_epochs = 2` (**save both Epoch 1 and Epoch 2 checkpoints**)
-* **Budget:** ~`2–3 hrs` on 40/80 GB A100
+* **Schedule:** `max_length = 16384`, effective `batch_size = 32` (`bs=1, grad_accum=32`), `lr = 2e-5` cosine decay with `5%` warmup, `num_train_epochs = 2`, `logging_steps = 1` (**save both Epoch 1 and Epoch 2 checkpoints**; pass `--eval-steps 15` on 60-step runs for mid-epoch validation alongside epoch ends)
+* **Budget:** ~`3 hrs` on A100 40 GB or ~`5.75 hrs` on A30 24 GB
 
 ```bash
 # Quick 50-step dry run to verify VRAM, loss masking, and MLflow logging
 bash scripts/train.sh sft --preset sft_pilot
 
-# Full 2-epoch SFT run detached in tmux
-bash scripts/train.sh sft --preset sft_full
+# Full 2-epoch SFT run detached in tmux (with mid-epoch validation every 15 steps)
+bash scripts/train.sh sft --preset sft_full --eval-steps 15 --push-cloud
 
 # Phase 2 Promotion Gate CLI (Pass@1 vs Pass@8, hygiene, and Privileged-Hint Jump)
 bash scripts/train.sh eval --checkpoint checkpoints/sft_full/epoch-2
@@ -190,7 +190,7 @@ Evaluate both **Epoch 1** and **Epoch 2** on `data/splits/val_tasks.jsonl` (`200
 1. **Format & Stop Hygiene (`> 95%`):** Valid `<think>...</think>`, parseable `<tool_call>` JSON, clean `<|im_end|>` termination without hallucinating tool outputs.
 2. **Healthy `Pass@1` vs. `Pass@8` Spread:** Target moderate `Pass@1` (`25%–55%`) with a clear `Pass@8` gap (`+20%` or higher). If Epoch 2 collapsed `Pass@8` toward `Pass@1` (entropy over-sharpening), promote **Epoch 1** into Phase 3.
 3. **Privileged-Hint Jump (Mandatory SDAR Pre-Check):** Re-run failed `val` tasks with `(failure_diff + reference_hint)` injected into the prompt. Accuracy must jump sharply (e.g., **2x–3x**). If the model ignores hints, add `500` hint-conditioned traces to Slice C and run `0.5` extra epochs before spending RL compute.
-4. **Sync & Snapshot:** Push the winning SFT checkpoint to Azure Blob (`miniagent`) + Hugging Face Hub (`stage="sft"`) and log the frozen pre-RL baseline metrics in Databricks MLflow (`/Shared/MiniAgent`).
+4. **Sync & Snapshot:** Store all phase epochs/checkpoints + manifests in Azure Blob (`miniagent/<phase>/<epoch|final>/`), and promote **only the single winning final checkpoint** per phase to the single HuggingFace Hub repo `sampath017/MiniAgent` using Git branches/tags (e.g. `phase-2-sft` / `v0.2-sft` + `main`), logging frozen pre-RL baseline metrics in Databricks MLflow (`/Shared/MiniAgent`).
 
 ---
 
