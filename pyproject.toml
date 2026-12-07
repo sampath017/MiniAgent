@@ -5,9 +5,11 @@ description = "MiniAgent: Multi-turn coding and terminal agent built from Qwen3-
 readme = "COOKBOOK.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "httpx>=0.29.0",
     "jinja2>=3.1.4",
     "pydantic>=2.10.0",
     "python-dotenv>=1.0.1",
+    "requests>=2.34.2",
     "torch>=2.5.0",
     "transformers>=4.51.0",
 ]

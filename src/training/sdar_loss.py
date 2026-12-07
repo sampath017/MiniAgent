@@ -11,7 +11,7 @@ from torch import Tensor
 
 @dataclass(frozen=True, slots=True)
 class SDARLossOutput:
-    """Container for SDAR auxiliary loss and Phase 4 monitoring diagnostics."""
+    """Container for SDAR auxiliary loss and Phase 3 monitoring diagnostics."""
 
     loss: Tensor
     rev_kl: Tensor

@@ -14,12 +14,12 @@ __pycache__/
 dist/
 build/
 
-# Artifacts, datasets & checkpoints
-data/
-checkpoints/
-outputs/
-logs/
-mlruns/
+# Artifacts, datasets & checkpoints (root-anchored so src/data/ remains tracked)
+/data/
+/checkpoints/
+/outputs/
+/logs/
+/mlruns/
 *.safetensors
 *.gguf
 *.bin

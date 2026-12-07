@@ -16,4 +16,4 @@ trigger: always_on
 - **Do NOT run `git commit` or `git push` unless explicitly approved by the user** (the user may inspect diffs or use `git commit --amend`). When committing, keep commit messages short and aligned with cookbook phases (`phase 0: ...`, `phase 1: ...`).
 - Manage Python dependencies strictly via `uv` (`pyproject.toml` / `uv.lock`); never invoke global `pip install`.
 - Keep secrets strictly in `.env` (never commit `.env`, and never forward host `.env` variables into sandboxed `bwrap` commands).
-- Keep the Windows workspace and WSL `~/MiniAgent` aligned when syncing project files.
+- Work directly in the Windows workspace (no WSL syncing or WSL test runs needed); run tests only on Windows when meaningful code changes require it.

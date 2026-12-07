@@ -16,9 +16,40 @@ AZURE_CONTAINER_NAME = "miniagent"
 MLFLOW_EXPERIMENT_PATH = "/Shared/MiniAgent"
 RCLONE_REMOTE_DATA_DIR = "gdrive:MiniAgent/data"
 
-MAX_TURNS = 6
+PRIME_INFERENCE_BASE_URL = "https://api.pinference.ai/api/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_TEACHER_BASE_URL = PRIME_INFERENCE_BASE_URL
+DEFAULT_TEACHER_MODEL = "qwen/qwen3.6-35b-a3b-flex"
+TEACHER_MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
+    "qwen/qwen3.6-35b-a3b-flex": (0.06, 0.45),
+    "qwen/qwen3.6-35b-a3b": (0.12, 0.90),
+    "qwen/qwen4-35b-a3b-flex": (0.03, 0.18),
+    "qwen/qwen4-35b-a3b": (0.06, 0.36),
+    "qwen/qwen3.8-27b-flex": (0.06, 1.95),
+    "qwen/qwen3.5-122b-a10b": (0.26, 2.08),
+    "qwen/qwen3.5-397b-a17b": (0.50, 3.60),
+}
+
+DATA_DIR = PROJECT_ROOT / "data"
+SPLITS_DIR = DATA_DIR / "splits"
+SFT_DATA_DIR = DATA_DIR / "sft"
+MANIFESTS_DIR = DATA_DIR / "manifests"
+CHECKPOINTS_DIR = PROJECT_ROOT / "checkpoints"
+LOGS_DIR = PROJECT_ROOT / "logs"
+
+DEFAULT_TRAIN_PER_TIER = 625
+DEFAULT_VAL_PER_TIER = 50
+DEFAULT_SEALED_PER_TIER = 100
+
+DEFAULT_SLICE_A_TARGET = 2250
+DEFAULT_SLICE_B_TARGET = 1350
+DEFAULT_SLICE_C_HINT_TARGET = 500
+DEFAULT_SLICE_C_CHAT_TARGET = 500
+DEFAULT_RECOVERY_TARGET_RATIO = 0.35
+
+MAX_TURNS = 14
 MAX_TURN_TOKENS = 768
-MAX_SEQ_LENGTH = 4096
+MAX_SEQ_LENGTH = 16384
 SANDBOX_TIMEOUT_SEC = 10.0
 MAX_OUTPUT_CHARS = 600
 
@@ -34,8 +65,8 @@ class SFTPreset:
     mode: Literal["sft"] = "sft"
     model_id: str = BASE_MODEL_ID
     max_length: int = MAX_SEQ_LENGTH
-    per_device_batch_size: int = 2
-    gradient_accumulation_steps: int = 16
+    per_device_batch_size: int = 1
+    gradient_accumulation_steps: int = 32
     learning_rate: float = 2e-5
     warmup_ratio: float = 0.05
     num_train_epochs: float = 2.0
@@ -74,13 +105,13 @@ Preset = SFTPreset | RLPreset
 PRESETS: dict[str, Preset] = {
     "sft_pilot": SFTPreset(
         name="sft_pilot",
-        gradient_accumulation_steps=4,
+        gradient_accumulation_steps=8,
         num_train_epochs=1.0,
         max_steps=50,
     ),
     "sft_full": SFTPreset(
         name="sft_full",
-        gradient_accumulation_steps=16,
+        gradient_accumulation_steps=32,
         num_train_epochs=2.0,
         max_steps=-1,
     ),
@@ -127,6 +158,7 @@ def load_env(env_path: Path | None = None) -> dict[str, str]:
         "DATABRICKS_TOKEN",
         "RCLONE_CONFIG_BASE64",
         "OPENROUTER_API_KEY",
+        "PRIME_INTELLECT_API_KEY",
         "HF_TOKEN",
         "HF_REPO_PREFIX",
     )

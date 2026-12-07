@@ -93,6 +93,40 @@ def resolve_workspace_path(workspace: Path, candidate: str | Path) -> Path:
     return resolved
 
 
+_SYSTEM_BIN_ROOTS = ("/usr", "/bin", "/lib", "/lib64", "/sbin")
+
+
+def _is_under_system_root(path_str: str) -> bool:
+    return any(path_str == root or path_str.startswith(root + "/") for root in _SYSTEM_BIN_ROOTS)
+
+
+def _python_runtime_binds() -> tuple[list[tuple[str, str]], str | None]:
+    """Return read-only `(src, dst)` mounts for the active Python/pytest venv without exposing repo files."""
+    prefix = Path(sys.prefix)
+    base = Path(sys.base_prefix).resolve()
+    exe = Path(sys.executable)
+    candidates: list[tuple[Path, Path]] = [(prefix, prefix), (base, base)]
+    if exe.is_symlink():
+        raw_target = Path(os.readlink(exe))
+        if not raw_target.is_absolute():
+            raw_target = exe.parent / raw_target
+        raw_base = Path(os.path.normpath(str(raw_target))).parent.parent
+        candidates.append((base, raw_base))
+
+    binds: list[tuple[str, str]] = []
+    seen_dst: set[str] = set()
+    for src, dst in candidates:
+        src_str, dst_str = str(src), str(dst)
+        if _is_under_system_root(dst_str) or dst_str in seen_dst or not src.exists():
+            continue
+        seen_dst.add(dst_str)
+        binds.append((src_str, dst_str))
+
+    venv_bin = prefix / "bin"
+    extra_path = str(venv_bin) if venv_bin.is_dir() and not _is_under_system_root(str(venv_bin)) else None
+    return binds, extra_path
+
+
 def build_bwrap_command(
     workspace: Path,
     cmd: str,
@@ -102,6 +136,10 @@ def build_bwrap_command(
 ) -> list[str]:
     """Construct a bubblewrap invocation with network/env isolation and hard resource limits."""
     resolved_ws = workspace.resolve()
+    runtime_binds, extra_bin_dir = _python_runtime_binds() if existing_paths is None else ([], None)
+    base_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    sandbox_path = f"{extra_bin_dir}:{base_path}" if extra_bin_dir else base_path
+
     bwrap_args: list[str] = [
         "bwrap",
         "--die-with-parent",
@@ -117,7 +155,7 @@ def build_bwrap_command(
             "--clearenv",
             "--setenv",
             "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            sandbox_path,
             "--setenv",
             "HOME",
             "/workspace",
@@ -144,6 +182,8 @@ def build_bwrap_command(
         exists = (ro_path in existing_paths) if existing_paths is not None else Path(ro_path).exists()
         if exists:
             bwrap_args.extend(["--ro-bind", ro_path, ro_path])
+    for src_path, dst_path in runtime_binds:
+        bwrap_args.extend(["--ro-bind", src_path, dst_path])
 
     bwrap_args.extend(
         [

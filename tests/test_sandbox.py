@@ -134,7 +134,7 @@ def test_runner_errors_cleanly_without_bwrap(tmp_path: Path) -> None:
 @pytest.mark.skipif(not has_bwrap(), reason="Linux bwrap isolation requires Linux/WSL2")
 def test_real_bwrap_isolation_and_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MINIAGENT_TEST_SECRET", "top_secret_value")
-    runner = SandboxRunner(SandboxConfig(timeout_sec=1.0, max_output_chars=600))
+    runner = SandboxRunner(SandboxConfig(timeout_sec=3.0, max_output_chars=600))
 
     with runner.workspace_session() as ws1, runner.workspace_session() as ws2:
         assert ws1 != ws2
@@ -152,3 +152,12 @@ def test_real_bwrap_isolation_and_timeout(tmp_path: Path, monkeypatch: pytest.Mo
         res_timeout = runner.run("sleep 5", workdir=ws1)
         assert res_timeout.timed_out is True
         assert res_timeout.exit_code == 124
+
+        res_py = runner.run("command -v python && python -m pytest --version", workdir=ws1)
+        assert res_py.exit_code == 0, res_py.stderr
+        assert "pytest" in res_py.stdout
+
+        repo_env = Path(__file__).resolve().parent.parent / ".env"
+        res_no_leak = runner.run(f'test ! -e "{repo_env}" && echo SAFE', workdir=ws1)
+        assert res_no_leak.exit_code == 0
+        assert "SAFE" in res_no_leak.stdout

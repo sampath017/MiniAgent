@@ -7,7 +7,7 @@
 
 A multi-turn coding and terminal agent built from raw **`Qwen/Qwen3-1.7B-Base`** through an isolated Linux `bubblewrap` (`bwrap`) sandbox harness, Cold-Start Thinking SFT, **Self-Distilled Agentic Reinforcement Learning (SDAR)** (`arXiv:2605.15155`) on a GRPO backbone, single-shot sealed evaluation, and prefix-cached `vLLM` serving on a single 24 GB GPU.
 
-> See [COOKBOOK.md](COOKBOOK.md) for the complete Phase 0–6 engineering playbook, hyperparameters, and decision gates.
+> See [COOKBOOK.md](COOKBOOK.md) for the complete Phase 0–5 engineering playbook, hyperparameters, and decision gates.
 
 ---
 
@@ -31,10 +31,17 @@ A multi-turn coding and terminal agent built from raw **`Qwen/Qwen3-1.7B-Base`**
 MiniAgent/
 ├── .agents/rules/miniagent.md              # Workspace rules (test scope, no local CPU LLM load, git approval)
 ├── .env.example                            # Template for Azure, Databricks MLflow, rclone, OpenRouter, HF
-├── COOKBOOK.md                             # Full Phase 0–6 build & training playbook
+├── COOKBOOK.md                             # Full Phase 0–5 build & training playbook
 ├── pyproject.toml                          # uv-managed Python 3.12 env (CPU dev core + train/gpu/notebook extras)
+├── scripts/
+│   ├── jarvis_labs.sh                      # Fresh Ubuntu CUDA VM bootstrap (uv, tmux, bwrap, rclone, userns check)
+│   └── prepare_data.sh                     # Phase 1: procedural splits, OpenRouter collector, SFT dataset builder
 ├── src/
-│   ├── settings.py                         # Training presets (sft_pilot, sft_full, grpo_baseline, sdar_pilot, sdar_full, sdar_failed_only)
+│   ├── main.py                             # CLI entrypoint for splits, smoke harness, collection, & Drive sync
+│   ├── settings.py                         # Presets (sft_pilot, sft_full, grpo_baseline, sdar_pilot, sdar_full, sdar_failed_only)
+│   ├── data/
+│   │   ├── splits.py                       # Canonical task_hash_v1 dedup -> train / val / sealed_test + manifest
+│   │   └── collector.py                    # OpenRouter multi-turn harness collector, Slice B/C merger, cleaning gate
 │   ├── harness/
 │   │   ├── protocol.py                     # <think>, <tool_call> parser, hallucination checks, {% generation %} template
 │   │   ├── sandbox.py                      # bwrap runner (--unshare-net, --clearenv, CPU/RAM/stdout caps)
@@ -45,10 +52,14 @@ MiniAgent/
 │   ├── test_sandbox.py                     # Isolation, timeout kill, path escape, env scrub, tail truncation
 │   ├── test_chat_template.py               # Special token IDs, parser syntax gate, -100 masking (active <|im_end|>)
 │   ├── test_verifiers.py                   # Deterministic pass/fail & anti-cheat verification across T1–T4
-│   └── test_sdar_loss.py                   # Detached gate asymmetry, reverse KL, masking, failed-only support
+│   ├── test_sdar_loss.py                   # Detached gate asymmetry, reverse KL, masking, failed-only support
+│   ├── test_splits.py                      # Canonical task_hash_v1 disjoint splits & JSONL reconstruction
+│   └── test_collector.py                   # OpenRouter rollout loop, recovery rebalancing, syntax & length gates
 └── notebooks/
-    └── phase0_base_model_playground.ipynb  # Raw base auto-completion, pre-SFT probes, & full benchmark eval (Colab-ready)
+    └── phase0_base_model_playground.ipynb  # Evaluation/playground only (training runs strictly via scripts/)
 ```
+
+> **Workflow Convention:** All dataset preparation and training (`Phase 1` data prep, `Phase 2` SFT, `Phase 3` GRPO/SDAR) run strictly via CLI scripts (`scripts/prepare_data.sh`, `scripts/train.sh`) inside `tmux`—notebooks are used strictly for the Phase 0 playground and Phase 2–4 evaluation/diagnostics.
 
 ---
 
@@ -58,15 +69,16 @@ MiniAgent/
 
 ```bash
 uv sync
-uv run pytest tests/test_sandbox.py tests/test_chat_template.py tests/test_verifiers.py tests/test_sdar_loss.py
+uv run pytest
 uv run ruff check src tests
 ```
 
 > **Note:** Full `bwrap --unshare-net` sandbox integration tests target Linux / WSL2 and are automatically skipped on native Windows hosts.
 
-### 2. Base Model Playground (Google Colab or GPU VM)
+### 2. Phase 0 Base Model Playground (Baseline Verified)
 
-Open [notebooks/phase0_base_model_playground.ipynb](notebooks/phase0_base_model_playground.ipynb) in Google Colab (`T4` / `L4` / `A100`) or on your Linux GPU VM (`L4` / `A30`) to test `Qwen/Qwen3-1.7B-Base` raw auto-completion, pre-SFT ChatML/`<tool_call>` behavior, and full-split `Rowan/hellaswag` (`10,042` examples) or `allenai/ai2_arc` (`ARC-Challenge`) evaluation with auto-tuned GPU batching, optional `.env` / Colab `HF_TOKEN` loading, and JSONL checkpointing.
+Verified on **NVIDIA A30** via [notebooks/phase0_base_model_playground.ipynb](notebooks/phase0_base_model_playground.ipynb) (also runs in Google Colab `T4`/`L4`/`A100`):
+- **Full `Rowan/hellaswag` (`validation`, `N=10,042`)**: `acc = 48.22%`, `acc_norm = 64.96%` (`4m 08s` at `40.40 it/s`).
 
 To install notebook dependencies locally (or on a GPU instance):
 
@@ -74,11 +86,15 @@ To install notebook dependencies locally (or on a GPU instance):
 uv sync --extra notebook
 ```
 
-### 3. GPU Training VM Setup (Phases 3–6)
+### 3. Phase 1 Data Prep & GPU Training VM Setup
 
 ```bash
 cp .env.example .env && chmod 600 .env
-uv sync --extra train --extra gpu --extra notebook
+bash scripts/jarvis_labs.sh
+uv sync --extra data --extra notebook
+bash scripts/prepare_data.sh --stage tasks
+bash scripts/prepare_data.sh --stage smoke_harness --limit 20
+bash scripts/prepare_data.sh --stage sft_collect
 ```
 
 ---
@@ -92,7 +108,7 @@ All secrets live exclusively in the untracked `.env` file (seeded from `.env.exa
 | `AZURE_STORAGE_CONNECTION_STRING` | Azure Blob Storage container (`miniagent`) |
 | `DATABRICKS_HOST` / `DATABRICKS_TOKEN` | Databricks MLflow tracking under `/Shared/MiniAgent` |
 | `RCLONE_CONFIG_BASE64` | Headless `gdrive:MiniAgent/data` dataset/manifest cache |
-| `OPENROUTER_API_KEY` | Phase 2 Slice A teacher trajectory collection |
+| `OPENROUTER_API_KEY` | Phase 1 Slice A teacher trajectory collection |
 | `HF_TOKEN` | Hugging Face Hub checkpoint push/pull |
 
 ---
@@ -101,7 +117,7 @@ All secrets live exclusively in the untracked `.env` file (seeded from `.env.exa
 
 | Candidate | Run ID / Step | Strict Pass@1 | Pass@4 | Error-Recovery Rate | Avg Turns | Paired vs. SFT (`fixed / broke`) | T1 / T2 / T3 / T4 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Base (`Qwen3-1.7B-Base`)** | `upstream` | `—` | `—` | `—` | `—` | Baseline | `—` |
+| **Base (`Qwen3-1.7B-Base`)** | `upstream` (HellaSwag `acc=48.22%`, `acc_norm=64.96%`, `N=10,042`) | `—` | `—` | `—` | `—` | Baseline | `—` |
 | **Agent Thinking SFT** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | Baseline | `TBD` |
 | **GRPO Baseline (`λ=0`)** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
 | **SDAR Best (`λ=0.01, β=5`)** | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
@@ -113,9 +129,9 @@ All secrets live exclusively in the untracked `.env` file (seeded from `.env.exa
 
 | Phase | Activity | Est. Compute | Est. Cost (INR) |
 | --- | --- | --- | --- |
-| **0–1** | Local harness, procedural verifiers, pre-flight unit tests | 0 hrs (Local) | ₹0 |
-| **2** | Procedural splits + OpenRouter Slice A collection | API only | ₹50–₹100 |
-| **3** | Full BF16 Cold-Start SFT (`Qwen3-1.7B-Base`, 2 epochs) + Eval | 2.0–2.5 hrs | ₹75–₹95 |
-| **4A–4B** | RL mining + Multi-Turn GRPO Baseline & SDAR (`G=4`, `max_turns=6`) | 8.5–12.0 hrs | ₹325–₹460 |
-| **5–6** | Sealed Test Eval (`400` tasks) + `vLLM` prefix-cache benchmark | 1.5–2.0 hrs | ₹55–₹75 |
-| **Total** | Raw Base → Self-Distilled Sandbox Agent | **12–16.5 hrs** | **₹505–₹730** |
+| **0** | Harness, verifiers, unit tests + HellaSwag base eval (`A30`) | ~0.1 hr (eval) | ₹0–₹5 |
+| **1** | Procedural splits + OpenRouter Slice A collection | API only | ₹50–₹100 |
+| **2** | Full BF16 Cold-Start SFT (`Qwen3-1.7B-Base`, 2 epochs) + Eval | 2.0–2.5 hrs | ₹75–₹95 |
+| **3** | RL mining + Multi-Turn GRPO Baseline & SDAR (`G=4`, `max_turns=6`) | 8.5–12.0 hrs | ₹325–₹460 |
+| **4–5** | Sealed Test Eval (`400` tasks) + `vLLM` prefix-cache benchmark | 1.5–2.0 hrs | ₹55–₹75 |
+| **Total** | Raw Base → Self-Distilled Sandbox Agent | **12–16.5 hrs** | **₹505–₹735** |
