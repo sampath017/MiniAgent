@@ -5,6 +5,8 @@ set -euo pipefail
 # Usage:
 #   bash scripts/train.sh sft [--preset sft_pilot|sft_full] [--limit N] [--max-steps N] [--push-cloud] [--foreground]
 #   bash scripts/train.sh eval [--split val|test] [--checkpoint PATH ...] [--k 8] [--limit N] [--foreground]
+#   bash scripts/train.sh grpo [--preset grpo_baseline] [--init-checkpoint PATH] [--max-steps N] [--push-cloud] [--foreground]
+#   bash scripts/train.sh sdar [--preset sdar_pilot|sdar_full|sdar_failed_only] [--init-checkpoint PATH] [--max-steps N] [--push-cloud] [--foreground]
 #   bash scripts/train.sh status [sft|eval|grpo|sdar]
 #   bash scripts/train.sh logs [sft|eval|grpo|sdar]
 #   bash scripts/train.sh stop [sft|eval|grpo|sdar]
@@ -73,11 +75,7 @@ case "$MODE" in
     fi
     exit 0
     ;;
-  grpo|sdar)
-    echo "Phase 3 ($MODE) is not implemented yet. Run Phase 2 SFT & Eval promotion gate first." >&2
-    exit 2
-    ;;
-  sft|eval)
+  sft|eval|grpo|sdar)
     ;;
   *)
     echo "Unknown mode '$MODE'. Expected: sft | eval | grpo | sdar | status | logs | stop" >&2

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.data.splits import build_splits, load_split_tasks
+from src.data.splits import build_splits, load_split_tasks, load_stratified_tasks
 
 
 def test_build_splits_disjoint_and_reconstructs_verifiers(tmp_path: Path) -> None:
@@ -54,3 +54,33 @@ def test_build_splits_disjoint_and_reconstructs_verifiers(tmp_path: Path) -> Non
 
     manifest_disk = json.loads((manifests_dir / "tasks_v1.json").read_text(encoding="utf-8"))
     assert manifest_disk["splits"]["sealed_test"]["sha256"] == manifest["splits"]["sealed_test"]["sha256"]
+
+
+def test_load_stratified_tasks_and_weighted_selection(tmp_path: Path) -> None:
+    from collections import Counter
+
+    splits_dir = tmp_path / "splits"
+    build_splits(
+        splits_dir=splits_dir,
+        manifests_dir=tmp_path / "manifests",
+        train_per_tier=6,
+        val_per_tier=2,
+        sealed_per_tier=2,
+        base_seed=55,
+    )
+    balanced = load_stratified_tasks(splits_dir / "train_tasks.jsonl", limit=8)
+    counts = Counter(t.tier.value for t in balanced)
+    assert len(balanced) == 8
+    assert all(v == 2 for v in counts.values())
+
+    weighted = load_stratified_tasks(
+        splits_dir / "train_tasks.jsonl",
+        limit=14,
+        tier_weights={"T1_FILE_OPS": 1, "T2_SCAFFOLDING": 3, "T3_PYTHON_MATH": 1, "T4_BUGFIX": 2},
+    )
+    w_counts = Counter(t.tier.value for t in weighted)
+    assert len(weighted) == 14
+    assert w_counts["T2_SCAFFOLDING"] == 6
+    assert w_counts["T4_BUGFIX"] == 4
+    assert w_counts["T1_FILE_OPS"] == 2
+    assert w_counts["T3_PYTHON_MATH"] == 2

@@ -33,6 +33,7 @@ TEACHER_MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
 DATA_DIR = PROJECT_ROOT / "data"
 SPLITS_DIR = DATA_DIR / "splits"
 SFT_DATA_DIR = DATA_DIR / "sft"
+RL_DATA_DIR = DATA_DIR / "rl"
 MANIFESTS_DIR = DATA_DIR / "manifests"
 CHECKPOINTS_DIR = PROJECT_ROOT / "checkpoints"
 LOGS_DIR = PROJECT_ROOT / "logs"
@@ -99,6 +100,12 @@ class RLPreset:
     lora_r: int = 32
     lora_alpha: int = 64
     max_steps: int = 250
+    batch_prompts: int = 4
+    clip_eps: float = 0.2
+    eval_steps: int = 50
+    save_steps: int = 50
+    log_steps: int = 10
+    val_k_samples: int = 4
     timeout_penalty: float = -0.05
     vllm_gpu_memory_utilization: float = 0.40
 

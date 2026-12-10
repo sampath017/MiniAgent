@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,73 @@ def build_splits(
     manifest_path = manifests_dir / "tasks_v1.json"
     manifest_path.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     return manifest
+
+
+def select_stratified_records(
+    records: Sequence[dict[str, Any]],
+    *,
+    limit: int | None = None,
+    tier_weights: Mapping[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    """Select up to `limit` records via deterministic tier-weighted round-robin."""
+    if not records:
+        return []
+    if (limit is None or limit >= len(records)) and not tier_weights:
+        return list(records)
+
+    by_tier: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in records:
+        by_tier[str(rec.get("tier") or "UNKNOWN")].append(rec)
+
+    tiers = list(by_tier.keys())
+    cursors = {t: 0 for t in tiers}
+    credits = {t: 0.0 for t in tiers}
+    weights = {t: max(0.0, float((tier_weights or {}).get(t, 1.0))) for t in tiers}
+    target = len(records) if (limit is None or limit <= 0) else min(limit, len(records))
+
+    selected: list[dict[str, Any]] = []
+    while len(selected) < target:
+        available_tiers = [t for t in tiers if cursors[t] < len(by_tier[t]) and weights[t] > 0.0]
+        if not available_tiers:
+            break
+        if not tier_weights:
+            for t in available_tiers:
+                if len(selected) >= target:
+                    break
+                selected.append(by_tier[t][cursors[t]])
+                cursors[t] += 1
+            continue
+
+        progressed = False
+        for t in available_tiers:
+            credits[t] += weights[t]
+            while credits[t] >= 1.0 - 1e-9 and cursors[t] < len(by_tier[t]) and len(selected) < target:
+                selected.append(by_tier[t][cursors[t]])
+                cursors[t] += 1
+                credits[t] -= 1.0
+                progressed = True
+        if not progressed:
+            best_t = max(available_tiers, key=lambda t: credits[t])
+            selected.append(by_tier[best_t][cursors[best_t]])
+            cursors[best_t] += 1
+            credits[best_t] = 0.0
+    return selected
+
+
+def load_stratified_tasks(
+    split_path: Path,
+    *,
+    limit: int | None = None,
+    tier_weights: Mapping[str, float] | None = None,
+) -> list[TaskSpec]:
+    """Load `TaskSpec` records with balanced (or tier-weighted) representation across tiers."""
+    rows: list[dict[str, Any]] = []
+    with split_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                rows.append(json.loads(line))
+    chosen = select_stratified_records(rows, limit=limit, tier_weights=tier_weights)
+    return [reconstruct_task(r) for r in chosen]
 
 
 def load_split_tasks(split_path: Path, *, limit: int | None = None) -> list[TaskSpec]:

@@ -43,7 +43,9 @@ from src.settings import (
     DEFAULT_VAL_PER_TIER,
     MANIFESTS_DIR,
     MAX_SEQ_LENGTH,
+    MAX_TURN_TOKENS,
     MAX_TURNS,
+    RL_DATA_DIR,
     SFT_DATA_DIR,
     SPLITS_DIR,
     load_env,
@@ -228,6 +230,59 @@ def _cmd_eval(args: argparse.Namespace) -> None:
     print(json.dumps(summary, indent=2))
 
 
+def _cmd_rl_mine(args: argparse.Namespace) -> None:
+    from src.data.rl_miner import mine_rl_dataset, parse_tier_weights
+
+    summary = mine_rl_dataset(
+        split_path=Path(args.split_path),
+        splits_dir=Path(args.splits_dir),
+        checkpoint=args.sft_checkpoint,
+        hf_revision=args.hf_revision,
+        k_samples=args.k,
+        limit=args.limit,
+        tier_weights=parse_tier_weights(args.tier_weights),
+        chunk_size=args.chunk_size,
+        max_turns=args.max_turns,
+        max_turn_tokens=args.max_turn_tokens,
+        max_length=args.max_length,
+        backend=args.backend,
+        hard_ratio=args.hard_ratio,
+        target_total=args.target_total,
+        seed=args.seed,
+        output_dir=Path(args.output_dir),
+        manifest_path=Path(args.manifest),
+        push_cloud=args.push_cloud,
+    )
+    print(json.dumps(summary, indent=2))
+
+
+def _cmd_rl(args: argparse.Namespace) -> None:
+    from src.training.rl import run_rl
+
+    summary = run_rl(
+        preset_name=args.preset,
+        dataset_path=Path(args.dataset),
+        val_split_path=Path(args.val_split),
+        init_checkpoint=args.init_checkpoint,
+        hf_revision=args.hf_revision,
+        output_dir=Path(args.output_dir) if args.output_dir else None,
+        manifest_path=Path(args.manifest) if args.manifest else None,
+        limit=args.limit,
+        val_limit=args.val_limit,
+        val_k_override=args.val_k,
+        max_steps_override=args.max_steps,
+        batch_prompts_override=args.batch_prompts,
+        eval_steps_override=args.eval_steps,
+        save_steps_override=args.save_steps,
+        backend=args.backend,
+        seed=args.seed,
+        push_cloud=args.push_cloud,
+        phase=args.phase,
+        hf_tag=args.hf_tag,
+    )
+    print(json.dumps(summary, indent=2))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="miniagent", description="MiniAgent data & pipeline CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -318,6 +373,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--phase", default="phase-2-sft")
     p_eval.add_argument("--hf-tag", default="v0.2-sft")
     p_eval.set_defaults(func=_cmd_eval)
+
+    p_mine = sub.add_parser("rl-mine", help="Phase 3A: mine mixed hard + passing anchor RL prompts")
+    p_mine.add_argument("--split-path", default=str(SPLITS_DIR / "train_tasks.jsonl"))
+    p_mine.add_argument("--splits-dir", default=str(SPLITS_DIR))
+    p_mine.add_argument("--sft-checkpoint", default=None)
+    p_mine.add_argument("--hf-revision", default=None)
+    p_mine.add_argument("--k", type=int, default=8)
+    p_mine.add_argument("--limit", type=int, default=None)
+    p_mine.add_argument("--tier-weights", default=None)
+    p_mine.add_argument("--chunk-size", type=int, default=125)
+    p_mine.add_argument("--max-turns", type=int, default=MAX_TURNS)
+    p_mine.add_argument("--max-turn-tokens", type=int, default=MAX_TURN_TOKENS)
+    p_mine.add_argument("--max-length", type=int, default=MAX_SEQ_LENGTH)
+    p_mine.add_argument("--backend", choices=("auto", "vllm", "transformers"), default="auto")
+    p_mine.add_argument("--hard-ratio", type=float, default=0.60)
+    p_mine.add_argument("--target-total", type=int, default=None)
+    p_mine.add_argument("--seed", type=int, default=42)
+    p_mine.add_argument("--output-dir", default=str(RL_DATA_DIR))
+    p_mine.add_argument("--manifest", default=str(MANIFESTS_DIR / "rl_mine.json"))
+    p_mine.add_argument("--push-cloud", action="store_true")
+    p_mine.set_defaults(func=_cmd_rl_mine)
+
+    for rl_cmd, default_preset, help_text in (
+        ("grpo", "grpo_baseline", "Run Phase 3B Pure Multi-Turn GRPO control baseline"),
+        ("sdar", "sdar_full", "Run Phase 3B Multi-Turn GRPO + SDAR Self-Distillation"),
+    ):
+        p_rl = sub.add_parser(rl_cmd, help=help_text)
+        p_rl.add_argument("--preset", default=default_preset)
+        p_rl.add_argument("--dataset", default=str(RL_DATA_DIR / "rl_train.jsonl"))
+        p_rl.add_argument("--val-split", default=str(SPLITS_DIR / "val_tasks.jsonl"))
+        p_rl.add_argument("--init-checkpoint", default=None)
+        p_rl.add_argument("--hf-revision", default=None)
+        p_rl.add_argument("--output-dir", default=None)
+        p_rl.add_argument("--manifest", default=None)
+        p_rl.add_argument("--limit", type=int, default=None)
+        p_rl.add_argument("--val-limit", type=int, default=None)
+        p_rl.add_argument("--val-k", type=int, default=None)
+        p_rl.add_argument("--max-steps", type=int, default=None)
+        p_rl.add_argument("--batch-prompts", type=int, default=None)
+        p_rl.add_argument("--eval-steps", type=int, default=None)
+        p_rl.add_argument("--save-steps", type=int, default=None)
+        p_rl.add_argument("--backend", choices=("auto", "vllm", "transformers"), default="auto")
+        p_rl.add_argument("--seed", type=int, default=42)
+        p_rl.add_argument("--push-cloud", action="store_true")
+        p_rl.add_argument("--phase", default="phase-3-rl")
+        p_rl.add_argument("--hf-tag", default="v0.3-rl")
+        p_rl.set_defaults(func=_cmd_rl)
 
     return parser
 

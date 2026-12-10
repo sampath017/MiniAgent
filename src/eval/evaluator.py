@@ -83,19 +83,44 @@ class VLLMChatGenerator(BatchGenerator):
         max_model_len: int = MAX_SEQ_LENGTH,
         gpu_memory_utilization: float = 0.78,
         max_num_seqs: int = 256,
+        enable_lora: bool = False,
+        max_loras: int = 2,
+        max_lora_rank: int = 64,
+        enable_sleep_mode: bool = False,
     ) -> None:
         from vllm import LLM
 
         self.model_path = model_path
-        self.llm = LLM(
-            model=model_path,
-            dtype="bfloat16",
-            max_model_len=max_model_len,
-            gpu_memory_utilization=gpu_memory_utilization,
-            max_num_seqs=max_num_seqs,
-            enable_prefix_caching=True,
-            trust_remote_code=False,
-        )
+        self.active_lora_request: Any | None = None
+        llm_kwargs: dict[str, Any] = {
+            "model": model_path,
+            "dtype": "bfloat16",
+            "max_model_len": max_model_len,
+            "gpu_memory_utilization": gpu_memory_utilization,
+            "max_num_seqs": max_num_seqs,
+            "enable_prefix_caching": True,
+            "trust_remote_code": False,
+        }
+        if enable_lora:
+            llm_kwargs["enable_lora"] = True
+            llm_kwargs["max_loras"] = max_loras
+            llm_kwargs["max_lora_rank"] = max_lora_rank
+        if enable_sleep_mode:
+            llm_kwargs["enable_sleep_mode"] = True
+        self.llm = LLM(**llm_kwargs)
+
+    def set_lora_request(self, lora_request: Any | None) -> None:
+        self.active_lora_request = lora_request
+
+    def sleep(self, level: int = 1) -> None:
+        sleep_fn = getattr(self.llm, "sleep", None)
+        if callable(sleep_fn):
+            sleep_fn(level=level)
+
+    def wake_up(self) -> None:
+        wake_fn = getattr(self.llm, "wake_up", None)
+        if callable(wake_fn):
+            wake_fn()
 
     def generate(
         self,
@@ -118,7 +143,10 @@ class VLLMChatGenerator(BatchGenerator):
             max_tokens=max_new_tokens,
             stop=list(stop_tokens),
         )
-        outputs = self.llm.generate(list(prompts), params, use_tqdm=False)
+        gen_kwargs: dict[str, Any] = {"use_tqdm": False}
+        if self.active_lora_request is not None:
+            gen_kwargs["lora_request"] = self.active_lora_request
+        outputs = self.llm.generate(list(prompts), params, **gen_kwargs)
         return [out.outputs[0].text if out.outputs else "" for out in outputs]
 
     def close(self) -> None:
@@ -296,7 +324,8 @@ def run_batched_episodes(
     top_p: float = DECODE_TOP_P,
     top_k: int = DECODE_TOP_K,
     prompt_overrides: dict[str, str] | None = None,
-    sandbox_workers: int = 8,
+    sandbox_workers: int = 16,
+    include_messages: bool = False,
 ) -> list[dict[str, Any]]:
     """Run `len(tasks) * k_samples` multi-turn episodes in turn-synchronized batches."""
     if not tasks or k_samples <= 0:
@@ -399,8 +428,9 @@ def run_batched_episodes(
             rollout.passed = bool(ver.passed and rollout.finished_cleanly and rollout.error is None)
             rollout.failure_diff = ver.failure_diff
 
-        return [
-            {
+        results_rows: list[dict[str, Any]] = []
+        for r in rollouts:
+            row: dict[str, Any] = {
                 "task_id": r.task.task_id,
                 "tier": r.task.tier.value,
                 "task_hash_v1": r.task.task_hash_v1,
@@ -415,8 +445,10 @@ def run_batched_episodes(
                 "turn_errors": r.turn_errors,
                 "failure_diff": r.failure_diff,
             }
-            for r in rollouts
-        ]
+            if include_messages:
+                row["messages"] = [dict(m) for m in r.messages]
+            results_rows.append(row)
+        return results_rows
     finally:
         for rollout in rollouts:
             shutil.rmtree(rollout.workdir, ignore_errors=True)

@@ -13,6 +13,8 @@ LIMIT=""
 TEACHER_MODEL=""
 TEACHER_BASE_URL=""
 CONCURRENCY=""
+SFT_CHECKPOINT=""
+EXTRA_PASS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,15 +38,19 @@ while [[ $# -gt 0 ]]; do
       CONCURRENCY="$2"
       shift 2
       ;;
+    --sft-checkpoint)
+      SFT_CHECKPOINT="$2"
+      shift 2
+      ;;
     *)
-      echo "Unknown argument: $1" >&2
-      exit 1
+      EXTRA_PASS_ARGS+=("$1")
+      shift
       ;;
   esac
 done
 
 if [[ -z "$STAGE" ]]; then
-  echo "Usage: bash scripts/prepare_data.sh --stage <tasks|smoke_harness|sft_collect|drive_push|drive_pull> [--limit N] [--teacher-model MODEL] [--teacher-base-url URL] [--concurrency K]" >&2
+  echo "Usage: bash scripts/prepare_data.sh --stage <tasks|smoke_harness|sft_collect|sft_v2|rl_mine|drive_push|drive_pull> [options]" >&2
   exit 1
 fi
 
@@ -84,11 +90,17 @@ case "$STAGE" in
     uv run --extra data python -m src.main collect-sft "${EXTRA_ARGS[@]}"
     ;;
   sft_v2)
-    uv run --extra data python -m src.main sft-v2 "${EXTRA_ARGS[@]}"
+    uv run --extra data python -m src.main sft-v2 "${EXTRA_ARGS[@]}" "${EXTRA_PASS_ARGS[@]}"
+    ;;
+  rl_mine)
+    MINE_ARGS=()
+    [[ -n "$LIMIT" ]] && MINE_ARGS+=(--limit "$LIMIT")
+    [[ -n "$SFT_CHECKPOINT" ]] && MINE_ARGS+=(--sft-checkpoint "$SFT_CHECKPOINT")
+    uv run --extra train python -m src.main rl-mine "${MINE_ARGS[@]}" "${EXTRA_PASS_ARGS[@]}"
     ;;
   drive_push)
     _bootstrap_rclone
-    for sub in splits sft manifests; do
+    for sub in splits sft rl manifests; do
       if [[ -d "data/$sub" ]]; then
         rclone copy "data/$sub" "gdrive:MiniAgent/data/$sub" --progress
       fi
@@ -96,8 +108,8 @@ case "$STAGE" in
     ;;
   drive_pull)
     _bootstrap_rclone
-    mkdir -p data/splits data/sft data/manifests
-    for sub in splits sft manifests; do
+    mkdir -p data/splits data/sft data/rl data/manifests
+    for sub in splits sft rl manifests; do
       if rclone lsf "gdrive:MiniAgent/data/$sub" >/dev/null 2>&1; then
         rclone copy "gdrive:MiniAgent/data/$sub" "data/$sub" --progress
       fi

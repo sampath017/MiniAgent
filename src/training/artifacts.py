@@ -107,6 +107,32 @@ def resolve_hf_repo_id(env: Mapping[str, str]) -> str:
     return raw
 
 
+def resolve_model_source(
+    model_ref: str,
+    *,
+    revision: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Return a local model directory path, downloading/caching from HF Hub if `model_ref` is a repo ID."""
+    local_candidate = Path(model_ref)
+    if local_candidate.exists():
+        return str(local_candidate)
+    resolved_env = env if env is not None else load_env()
+    hf_token = resolved_env.get("HF_TOKEN", "").strip() or None
+    if not _has_package("huggingface_hub"):
+        return model_ref
+    try:
+        from huggingface_hub import snapshot_download
+
+        snap_kwargs: dict[str, Any] = {"repo_id": model_ref, "token": hf_token}
+        if revision:
+            snap_kwargs["revision"] = revision
+        return str(snapshot_download(**snap_kwargs))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[HF Hub] Note: direct model resolution fallback for '{model_ref}' ({type(exc).__name__}: {exc})", flush=True)
+        return model_ref
+
+
 def _get_azure_container_client(
     env: Mapping[str, str],
     *,
