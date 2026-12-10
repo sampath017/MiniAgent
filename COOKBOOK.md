@@ -1,6 +1,6 @@
 # MiniAgent (SDAR) Full Build Cookbook & Training Plan
 
-A complete end-to-end engineering playbook for **MiniAgent**—building a multi-turn coding and terminal agent from raw **`Qwen/Qwen3-1.7B-Base`** through an isolated Linux sandbox harness, base-model benchmarking, multi-turn Cold-Start Thinking SFT, **Self-Distilled Agentic Reinforcement Learning (SDAR)** on a GRPO backbone, single-shot sealed evaluation, and prefix-cached `vLLM` serving on a single 24 GB GPU (**~₹500–₹730** total compute).
+A complete end-to-end engineering playbook for **MiniAgent**—building a multi-turn coding and terminal agent from raw **`Qwen/Qwen3-1.7B-Base`** through an isolated Linux sandbox harness, base-model benchmarking, multi-turn Cold-Start Thinking SFT, **Self-Distilled Agentic Reinforcement Learning (SDAR)** on a GRPO backbone, and single-shot sealed evaluation across `400` unseen tasks (**Phases 0–4**).
 
 ---
 
@@ -31,11 +31,11 @@ MiniAgent/
 ├── pyproject.toml                   # uv-managed Python 3.12 env (CPU dev core + Linux GPU train/gpu/notebook extras)
 ├── scripts/
 │   ├── jarvis_labs.sh               # Fresh VM bootstrap (uv, tmux, bwrap, rclone, userns check)
-│   ├── prepare_data.sh              # Phase 1: procedural splits, OpenRouter collector, SFT dataset builder
-│   └── train.sh                     # Phase 2-3 detached tmux runner (sft | grpo | sdar | status | logs | stop)
+│   ├── prepare_data.sh              # Phase 1–3A: procedural splits, collector, SFT v2, rl-mine
+│   └── train.sh                     # Phase 2–4 detached tmux runner (sft | grpo | sdar | eval | status | logs | stop)
 ├── src/
 │   ├── __init__.py
-│   ├── main.py                      # CLI entrypoint (splits, smoke_harness, collect-sft, eval, cleanup)
+│   ├── main.py                      # CLI entrypoint (prepare-splits, sft-v2, sft, eval, rl-mine, grpo, sdar)
 │   ├── settings.py                  # Presets (sft_pilot, sft_full, grpo_baseline, sdar_pilot, sdar_full, sdar_failed_only)
 │   ├── harness/
 │   │   ├── sandbox.py               # Isolated bwrap bash runner (--clearenv, --unshare-net, CPU/RAM/stdout caps)
@@ -43,13 +43,16 @@ MiniAgent/
 │   │   └── tasks.py                 # 4-tier procedural task generator + deterministic verify(workdir) & task_hash_v1
 │   ├── data/
 │   │   ├── splits.py                # Canonical hash dedup (task_hash_v1) -> train / val / sealed_test
-│   │   └── collector.py             # Runs teacher/student rollouts inside harness & filters verify() == True
+│   │   ├── collector.py             # Runs teacher/student rollouts inside harness & filters verify() == True
+│   │   ├── hf_agents.py             # Hugging Face multi-turn & thinking trace builders for SFT v2
+│   │   └── rl_miner.py              # Phase 3A: mines 60% hard/mixed + 40% passing anchors with split isolation
 │   ├── training/
-│   │   ├── sft.py                   # Phase 2: Full BF16 SFT with assistant_only_loss=True (masks user + tool turns)
-│   │   ├── grpo_multiturn.py        # Phase 3: Multi-turn rollout loop + binary verifier + anchor replay sampler
+│   │   ├── artifacts.py             # MLflow tracking + phase-versioned HuggingFace / Azure Blob sync
+│   │   ├── sft.py                   # Phase 2: Full BF16 SFT with assistant_only_loss=True & boundary loss boost
+│   │   ├── rl.py                    # Phase 3B: Multi-turn rollout loop + GRPO + SDAR trainer + vLLM LoRA hot-swap
 │   │   └── sdar_loss.py             # Phase 3: Detached sigmoid-gated reverse-KL auxiliary OPSD loss (arXiv:2605.15155)
 │   └── eval/
-│       └── evaluator.py             # Hint-free Pass@1/Pass@4/Pass@8, error-recovery rate, paired fixed/broke
+│       └── evaluator.py             # Hint-free Pass@1/Pass@4/Pass@8, error-recovery rate, privileged-hint jump
 ├── tests/
 │   ├── test_sandbox.py              # Isolation, timeout kill, path escape block, stdout truncation, env scrub
 │   ├── test_chat_template.py        # Verifies -100 masking on system/user/tool and active loss on assistant+<|im_end|>
@@ -66,9 +69,9 @@ MiniAgent/
 
 > **Execution Rule:** All dataset generation (`scripts/prepare_data.sh`) and training (`scripts/train.sh` for SFT, GRPO, and SDAR) run strictly via Python/shell CLI scripts in `tmux`—never inside notebooks. Notebooks are reserved strictly for the Phase 0 playground and Phase 2–4 evaluation/diagnostics.
 
-### 0.3 Provision a GPU VM (JarvisLabs / Ubuntu CUDA)
+### 0.3 Provision a GPU VM (JarvisLabs / Prime Intellect Ubuntu CUDA)
 
-Recommended hardware: **NVIDIA A100 (40/80 GB) / H100** (for full `16,384` sequence length in Phases 2–3), or **NVIDIA L4 / A30 (24 GB)** for `4,096`-token runs and evaluation. Build and unit-test locally on CPU first (`uv sync` without CUDA-only wheels); use the GPU VM for the Phase 0 benchmark and Phases 2–5 training/serving.
+Recommended hardware: **NVIDIA A100 (40/80 GB) / H100 / RTX PRO 6000** (for full `16,384` sequence length in Phases 2–4), or **NVIDIA L4 / A30 (24 GB)** for smaller sequences and evaluation. Build and unit-test locally on CPU first (`uv sync` without CUDA-only wheels); use the GPU VM for the Phase 0 benchmark and Phases 2–4 training and evaluation.
 
 ```bash
 # On a fresh Linux CUDA VM: installs git/curl/nvtop/tmux/bubblewrap/rclone, clones repo, syncs Python 3.12 via uv
@@ -81,7 +84,7 @@ Copy `.env` (`chmod 600`, LF line endings) and re-run `bash scripts/jarvis_labs.
 
 > **Ubuntu 24.04 `bwrap` check:** Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`), which can block `bwrap --unshare-net` inside non-root shells. Verify `bwrap --ro-bind / / --unshare-net true` during `jarvis_labs.sh` before running Phase 1/3 rollouts.
 
-### 0.4 Pre-Flight Sanity Checks (Run Locally at ₹0)
+### 0.4 Pre-Flight Sanity Checks (Run Locally at \$0)
 
 ```bash
 uv run pytest
@@ -141,7 +144,7 @@ When all requirements are verified, reply concisely with your final answer (no t
 
 Before running full collection, validate 20 sample tasks through the harness (`bash scripts/prepare_data.sh --stage smoke_harness --limit 20`) to catch parser bugs, quoting edge cases, and verifier false negatives.
 
-Then generate and inspect **`4,000–5,000` clean trajectories** (~₹160 / `~$2` Prime Intellect spend):
+Then generate and inspect clean multi-turn trajectories (**`$2.55 USD`** Prime Inference spend for `v2` `16K` data prep):
 
 | Slice | Share | Count | Construction & Hygiene Rules |
 | --- | --- | --- | --- |
@@ -200,7 +203,7 @@ Evaluate both **Epoch 1** and **Epoch 2** on `data/splits/val_tasks.jsonl` (`200
 
 In `MiniReasoner`, pure failure-only mining (`1,198` failures) let GRPO hit `1.0000` train reward yet slightly regress easy problems on sealed test (`fixed=56, broke=68`) because passing problems were absent from the RL batch. Fix this structurally from day one:
 
-1. Sample `8` rollouts per task on `data/splits/train_tasks.jsonl` using your promoted Phase 2 SFT checkpoint (`~0.5–1 hr`, ₹20–₹40).
+1. Sample `4–8` rollouts per task on `data/splits/train_tasks.jsonl` using your promoted Phase 2 SFT checkpoint (verified at `k=4` across `600` weighted tasks + pilot for **`$2.98 USD`** on `A100_80GB`).
 2. Partition into:
    * **Hard/Mixed bucket (`60%` of each RL batch):** Tasks solved `1–4` out of `8` times (maximum GRPO reward variance) plus `0/8` tasks that succeed under the privileged teacher (where SDAR's dense token guidance rescues zero-reward GRPO groups).
    * **Passing anchor replay (`40%` of each RL batch):** Tasks solved `5–8` out of `8` times across all 4 tiers, anchoring clean 1-step behavior and preventing over-decomposition.
@@ -241,7 +244,7 @@ $$g_t = \text{stop\_grad}\!\left(\sigma(\beta \cdot \Delta_t)\right), \quad \bet
 
 $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{GRPO}} + \lambda_{\text{SDAR}} \cdot \frac{1}{\vert{}M_{\text{asst}}\vert{}} \sum_{t \in M_{\text{asst}}} g_t \, \mathcal{D}_{\text{rev-KL}}\!\left(\pi_\theta(\cdot \mid x, y_{<t}) \,\Vert{}\, \pi_T(\cdot \mid x, c^+, y_{<t})\right)$$
 
-* Default hyperparameters: **`λ_SDAR = 0.01`**, **`β = 5.0`**, KL anchor `kl_coef = 0.02`, LoRA `r=32` (keeps frozen base accessible via `disable_adapter()` with zero duplicate model VRAM; or full BF16 with `adamw_8bit`), `200–300` optimizer steps (~`8–10 hrs`, **~₹305–₹420**).
+* Default hyperparameters: **`λ_SDAR = 0.01`**, **`β = 5.0`**, KL anchor `kl_coef = 0.02`, LoRA `r=32` (`1.99%` of combined parameters, keeping frozen base accessible via `disable_adapter()` with zero duplicate model VRAM), `120` optimizer steps (**`$12.36 USD`** actual training run + **`$1.40 USD`** `val` gate on `A100_80GB`).
 
 ### 3.3 Controlled Ablation Runs (`scripts/train.sh`)
 
@@ -277,55 +280,31 @@ bash scripts/train.sh sdar --preset sdar_failed_only
    * **Agentic behavior metrics:** **Error-Recovery Rate** (% of episodes that hit a non-zero `exit_code` on an early turn and recovered to `verify() == True`), Average Turns to Solve, Format Validity Rate, and Timeout Rate.
    * **Paired Regression Audit:** Exact `fixed` vs. `broke` counts relative to Phase 2 SFT (ship SDAR **only** if net sealed-test score improves without breaking T1/T2 fundamentals).
    * **General Fluency Check:** Run 50 non-agentic prompts to confirm zero catastrophic forgetting of general reasoning/instruction following.
-3. **Storage Hygiene & Provenance:** Record final Azure blob URI + SHA-256, Hugging Face commit SHA, Databricks MLflow run ID + parent lineage, and Drive manifest, then prune deleted MLflow blobs before deleting the VM:
+3. **Storage Hygiene & Provenance:** Record the final Azure blob URIs + SHA-256 checksums, Hugging Face commit SHAs/tags (`v0.2-sft`, `v0.3-rl`, `main`), and Databricks MLflow run IDs before tearing down all GPU VMs (`Sandboxes Total: 0`).
 
-```bash
-uv run python -m src.main cleanup            # Dry-run preview of orphaned Azure blobs
-uv run python -m src.main cleanup --delete   # Permanent cleanup after Databricks UI pruning
-```
-
-### 4.1 Sealed Test Scorecard Template (`400` Tasks, Hint-Free)
+### 4.1 Sealed Test Scorecard (`400` Tasks, Hint-Free, `k=4`)
 
 | Candidate | Run ID / Step | Strict Pass@1 | Pass@4 | Error-Recovery Rate | Avg Turns | Paired vs. SFT (`fixed / broke`) | T1 / T2 / T3 / T4 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Base (`Qwen3-1.7B-Base`)** | `upstream` (HellaSwag `acc=48.22%`, `acc_norm=64.96%`, `N=10,042`) | `—` | `—` | `—` | `—` | Baseline | `—` |
-| **Agent Thinking SFT** | `<run_id>` @ `ep2` | `TBD` | `TBD` | `TBD` | `TBD` | Baseline | `TBD` |
-| **GRPO Baseline (`λ=0`)** | `<run_id>` @ `<step>` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
-| **SDAR Best (`λ=0.01, β=5`)** | `<run_id>` @ `<step>` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
-| **SDAR Failed-Only** *(opt)* | `<run_id>` @ `<step>` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` |
+| **Agent Thinking SFT** | `v0.2-sft` (`epoch-2`) | `54.87%` | `66.00%` | `17.88%` | `7.26` | Baseline | `62.50% / 30.25% / 69.50% / 57.25%` |
+| **GRPO Baseline (`λ=0`)** | `—` *(combined into SDAR run)* | `—` | `—` | `—` | `—` | `—` | `—` |
+| **SDAR Best (`λ=0.01, β=5`)** | `v0.3-rl` (`step-60`, `d6c709b3`) | **`57.31%`** | **`67.75%`** | **`18.10%`** | **`7.24`** | **`19 / 12`** (`+7` @4; `73 / 47` `+26` @1) | **`64.75% / 36.75% / 69.50% / 58.25%`** |
+| **SDAR Failed-Only** *(opt)* | `—` | `—` | `—` | `—` | `—` | `—` | `—` |
 
 ---
 
-## Phase 5 · Quantization & Live Harness Serving (~₹40–₹60)
+## Actual Compute & Budget Summary (Observed Prime Intellect USD Billing)
 
-Once the winning checkpoint passes Phase 4, deploy it behind your live agent harness:
-
-1. **Merge & Quantize:** If Phase 3 used LoRA, run `merge_and_unload()` to export standalone BF16 safetensors (plus optional FP8/AWQ or Q4_K_M GGUF for local testing).
-2. **Serve via `vLLM` with Prefix Caching:** Multi-turn agent loops resend the growing conversation history every turn—`--enable-prefix-caching` reuses KV states across Turns 1–6 and slashes prefill latency:
-
-```bash
-vllm serve checkpoints/miniagent-release \
-  --dtype bfloat16 \
-  --max-model-len 8192 \
-  --enable-prefix-caching \
-  --port 8000
-```
-
-3. **Connect Live CLI / Antigravity Harness:** Point `src/harness/client.py` to `http://localhost:8000/v1`, benchmark `TTFT`, decode `tok/s`, and prefix-cache hit rate across 10 multi-turn tasks, and log the final demo transcript in `README.md`.
-
----
-
-## Budget & Compute Summary (24 GB L4 / A30 @ ~₹38/hr)
-
-| Phase | Activity | Est. GPU Time | Est. Cost (INR) |
-| --- | --- | --- | --- |
-| **0** | Setup, sandbox harness, verifiers, unit tests + HellaSwag base eval (`A30`) | ~0.1 hr (eval) | ₹0–₹5 |
-| **1** | Procedural splits + Prime Intellect Slice A trace collection (`qwen/qwen3.6-35b-a3b-flex`) | 0 hrs (API) | ₹150–₹200 |
-| **2** | Full BF16 Cold-Start SFT (`Qwen3-1.7B-Base`, 2 epochs) + Eval | 2.0–2.5 hrs | ₹75–₹95 |
-| **3A** | RL prompt mining (60% hard/mixed + 40% anchor replay) | 0.5–1.0 hr | ₹20–₹40 |
-| **3B** | Multi-Turn GRPO Baseline + SDAR Run (`G=4`, `max_turns=6`) | 8.0–11.0 hrs | ₹305–₹420 |
-| **4–5** | Sealed Test Eval (`400` tasks) + `vLLM` prefix-cache benchmark | 1.5–2.0 hrs | ₹55–₹75 |
-| **Total** | Raw Base → Self-Distilled Sandbox Agent | **12–16.5 hrs** | **₹505–₹735** |
+| Phase | Activity | Hardware / Provider | Observed Cost (USD) |
+| --- | --- | --- | :---: |
+| **0** | Setup, `bwrap` sandbox harness, unit tests + HellaSwag (`N=10,042`) baseline | Local CPU + NVIDIA A30 | `—` *(separate A30)* |
+| **1** | Hash-disjoint splits + `v2` SFT dataset (`OpenRouter` / `Prime Inference`, `~$2.55`) | CPU + Inference API | `$2.55` |
+| **2** | Cold-Start SFT Attempt 1 (`$2.69`) + Path-A 2-epoch SFT & `200 × k=8` val gate (`$15.00`) | Prime Sandbox GPUs (`A30` / `RTX PRO 6000`) | `$17.69` |
+| **3A** | Tier-weighted `rl-mine` (`600` tasks, `k=4` -> `190` `60/40` tasks) + 8-step `sdar_pilot` | Prime `A100_80GB` (`t3rzafzu`) | `$2.98` |
+| **3B** | Multi-Turn GRPO + SDAR (`110+` steps) + `step-60` `200 × k=8` val gate & HF/Azure promotion | Prime `A100_80GB` (`pmteh2w1`, `h9lpjilf`) | `$13.76` |
+| **4** | Final single-shot `sealed_test` (`400 × k=4` × 2 models) + `50`-prompt fluency check | Prime `A100_80GB` (`ga8cj728`) | `$4.30` |
+| **Total** | **Phases 1–4 End-to-End Prime Intellect Spend** | **`Sandboxes Total: 0`** | **`$41.28`** |
 
 ---
 
@@ -333,8 +312,8 @@ vllm serve checkpoints/miniagent-release \
 
 | Date / Milestone | Evidence Recorded | Decision |
 | --- | --- | --- |
-| **Phase 0** *(Done)* | Unit tests green (`test_sandbox`, `test_chat_template`, `test_verifiers`, `test_sdar_loss`) on Windows + WSL2 `bwrap`; `notebooks/phase0_base_model_playground.ipynb` on A30 (`N=10,042` HellaSwag: `acc=48.22%`, `acc_norm=64.96%`) | Locked harness protocol, SDAR loss gate, & frozen Phase 0 baseline |
-| **Phase 1** *(Current)* | `tasks_v1.json` canonical splits (`2,500` train / `200` val / `400` sealed_test, `disjoint_task_hash_v1=true`); `agent_sft_v1.jsonl` (`50%` sandbox w/ ~35% error-recovery, `30%` math/code CoT, `20%` hint/chat; 0 truncated rows) | Cache to `gdrive:MiniAgent/data/` and launch Phase 2 SFT |
-| **Phase 2 (SFT Gate)** | Compare Epoch 1 vs. Epoch 2 on `val_tasks.jsonl`: format `>95%`, `Pass@1` vs. `Pass@8` spread, and **2x–3x privileged-hint jump** | Promote winning SFT checkpoint as Phase 3 GRPO/SDAR parent |
-| **Phase 3 (SDAR RL)** | Compare `grpo_baseline` vs. `sdar_full` (and optional `sdar_failed_only`) on `val` (`Pass@1`, `Pass@4`, entropy, paired `fixed/broke`) | Select top RL checkpoints for single-shot Phase 4 evaluation |
-| **Phase 4–5 (Release)** | Single-shot hint-free `sealed_test.jsonl` (`400` tasks) + error-recovery rate + `vLLM` prefix-cache benchmark | Ship highest net-performing checkpoint; retain negative ablations as reference |
+| **Phase 0** *(Done)* | Unit tests green (`test_sandbox`, `test_chat_template`, `test_verifiers`, `test_sdar_loss`); `notebooks/phase0_base_model_playground.ipynb` on A30 (`N=10,042` HellaSwag: `acc=48.22%`, `acc_norm=64.96%`) | Locked harness protocol, SDAR loss gate, & frozen Phase 0 baseline |
+| **Phase 1** *(Done)* | `tasks_v1.json` canonical splits (`2,500` train / `200` val / `400` sealed_test, `disjoint_task_hash_v1=true`); `agent_sft_v2` (`16K` diverse split, `63.6%` agentic tokens, `0` truncated rows) | Cached clean `v2` datasets/manifests & launched Phase 2 SFT |
+| **Phase 2 (SFT Gate)** *(Done)* | `val` (`200 × k=8`): `epoch-2` `Pass@1 = 86.19%`, `Pass@8 = 100.0%`, `Turn Hygiene = 99.34%`, `T2 = 64.00%`, `T4 = 87.50%` | Promoted `epoch-2` to `sampath017/MiniAgent` (`main`, `phase-2-sft`, `v0.2-sft`) |
+| **Phase 3 (SDAR RL)** *(Done)* | Mined `600` train tasks -> `190` (`60%` hard/mixed, `40%` anchors); `sdar_full` (`step-60`) `val` (`200 × k=8`): `Pass@1 = 89.56%` (`+3.37 pts`), `T2 = 79.75%` (`+15.75 pts`), `Turn Hygiene = 99.43%`, `max_turns_exceeded` `138` -> `84` | Merged & promoted `step-60` to `sampath017/MiniAgent` (`main`, `phase-3-rl`, `v0.3-rl`) & Azure |
+| **Phase 4 · Sealed Test & Release** *(Done)* | Single-shot `sealed_test` (`400 × k=4`, MLflow `d6c709b3`, `azure://miniagent/phase-4-release/eval_phase4_sealed_test.json`): `v0.3-rl` `Pass@1 = 57.31%` vs `54.87%` (`+2.44 pts`), `Pass@4 = 67.75%` vs `66.00%`, paired `fixed/broke = 19/12` (`+7` @4, `73/47` `+26` @1), `T1–T4` all >= SFT (`T2 +6.50 pts`); `50/50` fluency (`0` tool leaks) | Released final `v0.3-rl` BF16 weights on HF `main` & Azure; all GPU VMs torn down (`Sandboxes Total: 0`) |
